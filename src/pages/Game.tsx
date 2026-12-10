@@ -86,6 +86,7 @@ export function Game() {
   const previousInvaderCountRef = useRef(55);
   const previousLivesRef = useRef(3);
   const isPausedRef = useRef(false);
+  const invoiceButtonRef = useRef<HTMLButtonElement>(null);
 
   const { user, picture, name } = useCurrentUser();
   const { logout } = useLoginActions();
@@ -1414,7 +1415,17 @@ export function Game() {
           }
         }
       }}>
-        <DialogContent className={`bg-gray-900 border-green-500 text-green-500 border-4 ${isMobile ? 'max-w-[85vw] max-h-[80vh] overflow-y-auto p-3 mx-auto' : 'max-w-md'}`}>
+        <DialogContent
+          className={`bg-gray-900 border-green-500 text-green-500 border-4 ${isMobile ? 'max-w-[85vw] max-h-[80vh] overflow-y-auto p-3 mx-auto' : 'max-w-md'}`}
+          // Focus starts on GET LIGHTNING INVOICE, not PAY WITH WALLET: an OK pressed once too often
+          // (from PAY 21 SATS or PLAY AGAIN) must not spend sats. (Not autoFocus: that would skip
+          // this event, and with it the dialog noting which button to give focus back to on close.)
+          onOpenAutoFocus={(e) => {
+            if (!invoiceButtonRef.current) return;
+            e.preventDefault();
+            invoiceButtonRef.current.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle className={isMobile ? 'text-xl' : 'text-3xl'} style={{ color: '#f7931a' }}>INSERT BITCOIN</DialogTitle>
             <DialogDescription className={`text-green-300 ${isMobile ? 'text-sm' : 'text-lg'}`}>
@@ -1482,9 +1493,7 @@ export function Game() {
                   </div>
 
                   <Button
-                    // Focus starts here, not on PAY WITH WALLET: an OK pressed once too often
-                    // (from PAY 21 SATS or PLAY AGAIN) must not spend sats
-                    autoFocus
+                    ref={invoiceButtonRef}
                     onClick={handleGenerateInvoice}
                     disabled={isPaymentProcessing}
                     variant="outline"
