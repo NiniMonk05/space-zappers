@@ -202,23 +202,26 @@ export function Game() {
         }
       }
 
-      // While a dialog or menu is open, or the player is typing, keys are theirs: the game
-      // neither moves, fires nor unpauses, and nothing is swallowed (Tab, Enter on Close, a/d/space in a field).
-      if (keyBelongsElsewhere(e)) return;
-
-      const pressOnControl = (e.key === 'Enter' || e.key === ' ') && isOnControl(e);
-      // Holding OK (or Space) must not press the focused button again and again
+      const pressOnControl = (e.key === 'Enter' || e.key === ' ') && isOnControl(e) && !isTyping(e);
+      // Holding OK (or Space) must not press the focused button again and again, in dialogs too:
+      // held on PAY 21 SATS it would otherwise go on to press PAY WITH WALLET and PLAY NOW
       if (pressOnControl && e.repeat) {
         e.preventDefault();
         return;
       }
 
+      // While a dialog or menu is open, or the player is typing, keys are theirs: the game
+      // neither moves, fires nor unpauses, and nothing is swallowed (Tab, Enter on Close, a/d/space in a field).
+      if (keyBelongsElsewhere(e)) return;
+
       if (screen === 'paused') {
-        // Enter or Space on Resume / Quit presses that button; Tab and modifiers do nothing;
-        // any other key (Escape, p, OK on nothing...) resumes
-        if (pressOnControl || PAUSED_IGNORED_KEYS.has(e.key)) return;
+        // Enter or Space on a pause-menu button presses it; Tab and modifiers do nothing; any other
+        // key (Escape, p, OK on nothing, Space on a header button focused after a dialog) resumes
+        const onPauseMenu = pressOnControl && e.target instanceof Element && e.target.closest('[data-pause-menu]');
+        if (onPauseMenu || PAUSED_IGNORED_KEYS.has(e.key)) return;
         e.preventDefault();
-        resumeGame();
+        // A held Back or p must not flick between paused and playing
+        if (!e.repeat) resumeGame();
         return;
       }
 
@@ -230,7 +233,7 @@ export function Game() {
 
       if (PAUSE_KEYS.has(e.key)) {
         e.preventDefault();
-        pauseGame();
+        if (!e.repeat) pauseGame();
         return;
       }
 
@@ -347,6 +350,8 @@ export function Game() {
 
     const loop = () => {
       setGameState((state) => {
+        // A frame queued before a pause (a Media Session pause, say) must not restart sounds or fire
+        if (state.isPaused || state.gameOver) return state;
         let newState = updateGame(state, keys);
 
         // On the TV the cannon fires by itself: a remote sends one key at a time, so the player
@@ -1150,6 +1155,7 @@ export function Game() {
           {/* Pause Overlay */}
           {gameState.isPaused && hasStarted && !gameState.gameOver && (
             <div
+              data-pause-menu
               className="absolute inset-0 flex items-center justify-center bg-black/80 z-20 cursor-pointer"
               onClick={resumeGame} // Resume game on click/tap
             >
@@ -1476,6 +1482,9 @@ export function Game() {
                   </div>
 
                   <Button
+                    // Focus starts here, not on PAY WITH WALLET: an OK pressed once too often
+                    // (from PAY 21 SATS or PLAY AGAIN) must not spend sats
+                    autoFocus
                     onClick={handleGenerateInvoice}
                     disabled={isPaymentProcessing}
                     variant="outline"

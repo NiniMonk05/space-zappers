@@ -58,10 +58,11 @@ const DialogContent = React.forwardRef<
         className,
         // On the TV the whole dialog is enlarged (zoom), and centred with margins instead of a
         // translate, which zoom would throw off; it scrolls if it is taller than the screen
-        TV_MODE && "inset-0 m-auto h-fit max-h-[90vh] overflow-y-auto translate-x-0 translate-y-0 data-[state=open]:animate-none data-[state=closed]:animate-none"
+        TV_MODE && "inset-0 m-auto h-fit overflow-y-auto translate-x-0 translate-y-0 data-[state=open]:animate-none data-[state=closed]:animate-none"
       )}
       {...props}
-      style={TV_MODE ? { zoom: tvZoom(), ...props.style } : props.style}
+      // zoom scales vh too, so 90vh / zoom keeps the dialog within 90% of the real screen
+      style={TV_MODE ? { zoom: tvZoom(), maxHeight: `calc(90vh / ${tvZoom()})`, ...props.style } : props.style}
     >
       {children}
       <DialogPrimitive.Close className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground">
