@@ -58,3 +58,19 @@ describe('keyBelongsElsewhere', () => {
     expect(keyBelongsElsewhere(press('a', '<div contenteditable="true"><span id="t">x</span></div>'))).toBe(true);
   });
 });
+
+describe('a key that closes a dialog', () => {
+  it('still belongs to the dialog after the dialog has gone', () => {
+    document.body.innerHTML = '<div role="dialog" data-state="open" id="t"></div>';
+    const dialog = document.getElementById('t')!;
+    // The dialog closes on Escape before the game's listener sees the key
+    dialog.addEventListener('keydown', () => dialog.remove());
+    let seen!: KeyboardEvent;
+    const listener = (e: Event) => { seen = e as KeyboardEvent; };
+    window.addEventListener('keydown', listener);
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    window.removeEventListener('keydown', listener);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(keyBelongsElsewhere(seen)).toBe(true);
+  });
+});
