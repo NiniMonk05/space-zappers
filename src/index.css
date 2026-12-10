@@ -107,3 +107,17 @@
     @apply bg-background text-foreground;
   }
 }
+/* TV mode (?tv=1): played with a remote from the sofa, so there is no mouse cursor and the
+   focused button wears a big, bright ring that is easy to follow from across the room. */
+.tv-mode,
+.tv-mode * {
+  cursor: none !important;
+}
+
+.tv-mode :focus-visible,
+.tv-mode button:focus,
+.tv-mode a:focus {
+  outline: 4px solid #facc15 !important;
+  outline-offset: 4px;
+  box-shadow: 0 0 24px 6px rgba(250, 204, 21, 0.7) !important;
+}

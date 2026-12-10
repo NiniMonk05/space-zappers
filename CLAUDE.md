@@ -43,6 +43,15 @@ Always run `npm run test` after making changes to validate TypeScript, linting, 
 - `src/components/GameCanvas.tsx` - Canvas rendering with pixel art sprites
 - `src/lib/gameEngine.ts` - Game state, physics, collision detection
 - `src/lib/audioEngine.ts` - Sound effects and background music
+- `src/lib/keys.ts` - Which keys belong to the game, and which to dialogs, menus and text fields
+- `src/lib/spatialNav.ts` - Arrow keys move focus between buttons (menus, dialogs) for TV remotes
+- `src/lib/tvMode.ts` - TV mode (`?tv=1`): auto-fire, big 10-foot UI, no cursor; desktop unchanged
+
+### TV Mode (`?tv=1`)
+For the TV in the lounge (Sofa launcher, SofaBaton remote: arrows, OK = Enter, Back = Escape, one key at a time).
+The cannon fires by itself, the header's small buttons move into the start/pause/game-over menus, and
+page chrome and dialogs are enlarged with CSS `zoom` (`tvZoom()`). In every mode: the main button of each
+screen gets focus, arrows move focus between buttons, Escape/`p` pause, and leaving the window pauses.
 
 ### Nostr Integration
 - `src/components/NostrProvider.tsx` - Nostr context setup

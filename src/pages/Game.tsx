@@ -41,7 +41,17 @@ import { useInvoicePayment } from '@/hooks/useInvoicePayment';
 import QRCode from 'qrcode';
 import { TankLives } from '@/components/TankLives';
 import { WalletModal } from '@/components/WalletModal';
-import { isFireKey, keyBelongsElsewhere } from '@/lib/keys';
+import { isFireKey, isOnControl, isTyping, keyBelongsElsewhere } from '@/lib/keys';
+import { arrowDirection, moveFocus, navScope } from '@/lib/spatialNav';
+import { TV_MODE, tvZoom } from '@/lib/tvMode';
+
+const MOVE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'a', 'd']);
+/** Keys that pause a running game. "Pause" only ever pauses, so Sofa can send it safely when leaving. */
+const PAUSE_KEYS = new Set(['Escape', 'p', 'P', 'Pause', 'MediaPlayPause']);
+/** Keys that do nothing on the pause screen rather than resume (focus moves, modifiers, the pause-only key). */
+const PAUSED_IGNORED_KEYS = new Set(['Tab', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Pause']);
+
+type Screen = 'start' | 'playing' | 'paused' | 'over';
 
 const GAME_COST_SATS = 21;
 const RECIPIENT_LIGHTNING_ADDRESS = 'space.zappers@bank.weeksfamily.me';
@@ -76,11 +86,13 @@ export function Game() {
   const previousInvaderCountRef = useRef(55);
   const previousLivesRef = useRef(3);
   const isPausedRef = useRef(false);
+  const invoiceButtonRef = useRef<HTMLButtonElement>(null);
 
   const { user, picture, name } = useCurrentUser();
   const { logout } = useLoginActions();
   const queryClient = useQueryClient();
-  const isMobile = useIsMobile();
+  // A TV may report touch support; it still has no touchscreen to play on
+  const isMobile = useIsMobile() && !TV_MODE;
   const orientation = useOrientation();
   const [canvasScale, setCanvasScale] = useState(1);
   const [sideMargin, setSideMargin] = useState(0);
@@ -149,6 +161,24 @@ export function Game() {
     },
   });
 
+  const screen: Screen = !hasStarted ? 'start' : gameState.gameOver ? 'over' : gameState.isPaused ? 'paused' : 'playing';
+  const screenRef = useRef<Screen>(screen);
+  screenRef.current = screen;
+
+  // Pause a running game and its sound (Escape, leaving the window, a dialog opening...)
+  const pauseGame = useCallback(() => {
+    if (screenRef.current !== 'playing') return;
+    setGameState((state) => (state.isPaused || state.gameOver ? state : { ...state, isPaused: true }));
+    audioEngine.stopMusic();
+    audioEngine.stopUfoSound();
+  }, []);
+
+  // Resume a paused game. Music and the UFO sound restart by themselves once it runs again.
+  const resumeGame = useCallback(() => {
+    if (screenRef.current !== 'paused') return;
+    setGameState((state) => ({ ...state, isPaused: false }));
+  }, []);
+
   // Handle keyboard input
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -160,42 +190,66 @@ export function Game() {
         return;
       }
 
+      // Arrows move focus between buttons: in an open dialog, and on the start, pause and game-over
+      // screens. A TV remote has no mouse and no Tab, so this is how its player reaches every button.
+      // Not while playing (arrows move the tank), in a text field, an open menu, or where a widget
+      // already used the key (Radix tabs).
+      const direction = arrowDirection(e.key);
+      if (direction && !e.defaultPrevented && !isTyping(e)) {
+        const scope = navScope();
+        if (scope && (scope !== document.body || screen !== 'playing')) {
+          if (moveFocus(direction, scope)) e.preventDefault();
+          return;
+        }
+      }
+
+      const pressOnControl = (e.key === 'Enter' || e.key === ' ') && isOnControl(e) && !isTyping(e);
+      // Holding OK (or Space) must not press the focused button again and again, in dialogs too:
+      // held on PAY 21 SATS it would otherwise go on to press PAY WITH WALLET and PLAY NOW
+      if (pressOnControl && e.repeat) {
+        e.preventDefault();
+        return;
+      }
+
       // While a dialog or menu is open, or the player is typing, keys are theirs: the game
       // neither moves, fires nor unpauses, and nothing is swallowed (Tab, Enter on Close, a/d/space in a field).
       if (keyBelongsElsewhere(e)) return;
 
-      // Any key unpauses the game
-      if (hasStarted && gameState.isPaused && !gameState.gameOver) {
+      if (screen === 'paused') {
+        // Enter or Space on a pause-menu button presses it; Tab and modifiers do nothing; any other
+        // key (Escape, p, OK on nothing, Space on a header button focused after a dialog) resumes
+        const onPauseMenu = pressOnControl && e.target instanceof Element && e.target.closest('[data-pause-menu]');
+        if (onPauseMenu || PAUSED_IGNORED_KEYS.has(e.key)) return;
         e.preventDefault();
-        setGameState((state) => {
-          // Resume UFO sound if UFO is present
-          if (state.bonusUFO && !isMuted) {
-            audioEngine.startUfoSound();
-          }
-          // Resume music with correct tempo based on alive invaders
-          if (!isMuted) {
-            const aliveInvaders = state.invaders.filter((inv) => inv.isAlive).length;
-            const speedRatio = aliveInvaders / 55;
-            const tempo = Math.max(150, 500 * speedRatio);
-            audioEngine.startMusic(tempo, state.level);
-          }
-          return { ...state, isPaused: false };
-        });
+        // A held Back or p must not flick between paused and playing
+        if (!e.repeat) resumeGame();
         return;
       }
 
-      if (['ArrowLeft', 'ArrowRight', 'a', 'd', ' ', 'Escape'].includes(e.key) || isFireKey(e)) {
+      if (screen !== 'playing') {
+        // Start and game-over screens: Enter and Space press the focused button. Escape does nothing.
+        if (e.key === ' ' && !pressOnControl) e.preventDefault(); // no page scroll
+        return;
+      }
+
+      if (PAUSE_KEYS.has(e.key)) {
         e.preventDefault();
-        setKeys((prev) => new Set(prev).add(e.key));
+        if (!e.repeat) pauseGame();
+        return;
+      }
 
-        // Escape key pauses the game and music
-        if (e.key === 'Escape' && hasStarted && !gameState.gameOver && !gameState.isPaused) {
-          setGameState((state) => ({ ...state, isPaused: true }));
-          audioEngine.stopMusic();
-          audioEngine.stopUfoSound();
-        }
+      if (MOVE_KEYS.has(e.key) || isFireKey(e)) {
+        e.preventDefault();
+        setKeys((prev) => {
+          const next = new Set(prev);
+          // A remote sends one key at a time and a lost key-up must not leave the tank drifting,
+          // so on the TV a new direction replaces the old one
+          if (TV_MODE && e.key === 'ArrowLeft') next.delete('ArrowRight');
+          if (TV_MODE && e.key === 'ArrowRight') next.delete('ArrowLeft');
+          return next.add(e.key);
+        });
 
-        if (isFireKey(e) && hasStarted && !gameState.gameOver && !gameState.isPaused) {
+        if (isFireKey(e)) {
           setGameState((state) => {
             const newState = shootBullet(state);
             if (newState !== state) {
@@ -222,7 +276,69 @@ export function Game() {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [hasStarted, gameState.gameOver, gameState.isPaused, isMuted, showPayment, hasPaid]);
+  }, [screen, showPayment, hasPaid, pauseGame, resumeGame]);
+
+  // Focus follows the screen: the main button of the start, pause and game-over screens gets focus
+  // as the screen appears, so OK presses it; in play nothing is focused, so Enter fires.
+  // Game over waits a moment, so a player still pressing fire does not buy the next game by accident.
+  useEffect(() => {
+    if (screen === 'playing') {
+      if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+      }
+      return;
+    }
+    const focusPrimary = () => {
+      if (navScope() !== document.body) return; // a dialog or menu is open and owns focus
+      document.querySelector<HTMLElement>('[data-primary]')?.focus();
+    };
+    const timer = setTimeout(focusPrimary, screen === 'over' ? 1000 : 50);
+    return () => clearTimeout(timer);
+  }, [screen]);
+
+  // Leaving the game (the TV's Home button, another tab or window) pauses it and its music.
+  // It never resumes by itself: the player comes back and presses OK.
+  useEffect(() => {
+    const leave = () => {
+      setKeys(new Set());
+      pauseGame();
+    };
+    const onVisibility = () => {
+      if (document.hidden) leave();
+    };
+    window.addEventListener('blur', leave);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', leave);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [pauseGame]);
+
+  // The remote's Play/Pause button (and a keyboard's media keys) reach the page as Media Session actions
+  useEffect(() => {
+    const session = typeof navigator !== 'undefined' ? navigator.mediaSession : undefined;
+    if (!session) return;
+    const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
+      ['play', resumeGame],
+      ['pause', pauseGame],
+      ['stop', pauseGame],
+    ];
+    for (const [action, handler] of handlers) {
+      try { session.setActionHandler(action, handler); } catch { /* action not supported */ }
+    }
+    if (typeof MediaMetadata !== 'undefined') session.metadata = new MediaMetadata({ title: 'Space Zappers' });
+    return () => {
+      for (const [action] of handlers) {
+        try { session.setActionHandler(action, null); } catch { /* action not supported */ }
+      }
+    };
+  }, [pauseGame, resumeGame]);
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && navigator.mediaSession) {
+      navigator.mediaSession.playbackState = screen === 'playing' ? 'playing' : screen === 'paused' ? 'paused' : 'none';
+    }
+  }, [screen]);
 
   // Game loop
   useEffect(() => {
@@ -235,7 +351,19 @@ export function Game() {
 
     const loop = () => {
       setGameState((state) => {
-        const newState = updateGame(state, keys);
+        // A frame queued before a pause (a Media Session pause, say) must not restart sounds or fire
+        if (state.isPaused || state.gameOver) return state;
+        let newState = updateGame(state, keys);
+
+        // On the TV the cannon fires by itself: a remote sends one key at a time, so the player
+        // could never move and fire together. Firing is still limited to one shot on screen.
+        if (TV_MODE && !newState.gameOver && newState.player.isAlive) {
+          const fired = shootBullet(newState);
+          if (fired !== newState) {
+            audioEngine.playShoot();
+            newState = fired;
+          }
+        }
 
         // Play sound effects
         if (newState.score > previousScoreRef.current) {
@@ -358,7 +486,8 @@ export function Game() {
       const padding = isMobile ? 8 : 32;
       const scaleX = (containerWidth - padding) / canvasWidth;
       const scaleY = (containerHeight - padding) / canvasHeight;
-      const scale = Math.min(scaleX, scaleY, 1.5); // Cap at 1.5x for large screens
+      // Cap at 1.5x for large screens; a TV is watched from afar, so there the game fills the screen
+      const scale = Math.min(scaleX, scaleY, TV_MODE ? Infinity : 1.5);
 
       const finalScale = Math.max(0.3, scale); // Minimum 0.3x for very small screens
       setCanvasScale(finalScale);
@@ -576,22 +705,21 @@ export function Game() {
   };
 
   const togglePause = () => {
-    setGameState((state) => {
-      if (!state.isPaused) {
-        // Pausing - stop audio
-        audioEngine.stopMusic();
-        audioEngine.stopUfoSound();
-      }
-      return { ...state, isPaused: !state.isPaused };
-    });
+    if (screen === 'paused') resumeGame();
+    else pauseGame();
   };
 
   // Pause the game when opening a dialog (if game is running)
-  const pauseForDialog = () => {
-    if (hasStarted && !gameState.gameOver && !gameState.isPaused) {
-      setGameState((state) => ({ ...state, isPaused: true }));
-      audioEngine.stopMusic();
-      audioEngine.stopUfoSound();
+  const pauseForDialog = pauseGame;
+
+  const quitGame = () => {
+    audioEngine.stopMusic();
+    audioEngine.stopUfoSound();
+    setHasStarted(false);
+    setGameState(createInitialState());
+    if (freePlayTimerRef.current) {
+      clearInterval(freePlayTimerRef.current);
+      freePlayTimerRef.current = null;
     }
   };
 
@@ -745,6 +873,34 @@ export function Game() {
     });
   }, [shareMessage, toast]);
 
+  // On the TV the header's small buttons are gone: the start and pause menus offer these instead
+  const tvMenuButtons = TV_MODE && (
+    <>
+      <Button
+        onClick={(e) => {
+          e.stopPropagation(); // the pause screen resumes on a click
+          setShowLeaderboard(true);
+        }}
+        variant="outline"
+        className="border-green-500 text-green-500 hover:bg-green-500 hover:text-black text-3xl px-8 py-4 h-auto w-full"
+      >
+        <Trophy className="mr-3 h-7 w-7" />
+        LEADERBOARD
+      </Button>
+      <Button
+        onClick={(e) => {
+          e.stopPropagation();
+          setShowHowToPlay(true);
+        }}
+        variant="outline"
+        className="border-green-500 text-green-500 hover:bg-green-500 hover:text-black text-3xl px-8 py-4 h-auto w-full"
+      >
+        <HelpCircle className="mr-3 h-7 w-7" />
+        HOW TO PLAY
+      </Button>
+    </>
+  );
+
   // Show rotation prompt for mobile portrait mode
   if (isMobile && orientation === 'portrait') {
     return (
@@ -795,14 +951,18 @@ export function Game() {
   }
 
   return (
-    <div className="fixed inset-0 bg-black text-green-500 overflow-hidden flex flex-col">
+    <div
+      className="fixed inset-0 bg-black text-green-500 overflow-hidden flex flex-col"
+      // TV mode: keep everything inside the screen's safe area
+      style={TV_MODE ? { padding: '3.5vh 3.5vw' } : undefined}
+    >
       {/* CRT Effect Overlay */}
       <div className="fixed inset-0 pointer-events-none bg-[linear-gradient(transparent_50%,rgba(0,255,0,0.03)_50%)] bg-[length:100%_4px] z-50" />
 
       {/* Header Bar */}
       <div
-        className={`relative z-10 bg-black border-b-2 border-green-500 flex justify-between items-center ${isMobile ? 'px-4 py-1' : 'px-6 py-3'}`}
-        style={isMobile ? { paddingLeft: 'max(1rem, env(safe-area-inset-left))', paddingRight: 'max(1rem, env(safe-area-inset-right))' } : undefined}
+        className={`relative z-10 bg-black border-b-2 border-green-500 flex justify-between items-center ${isMobile || TV_MODE ? 'px-4 py-1' : 'px-6 py-3'}`}
+        style={isMobile ? { paddingLeft: 'max(1rem, env(safe-area-inset-left))', paddingRight: 'max(1rem, env(safe-area-inset-right))' } : TV_MODE ? { zoom: tvZoom() } : undefined}
       >
         <div className={`flex items-center ${isMobile ? 'gap-2' : 'gap-6'}`}>
           <h1 className={`font-bold tracking-wider text-green-400 drop-shadow-[0_0_10px_rgba(0,255,0,0.8)] ${isMobile ? 'text-xl' : 'text-4xl'}`}>
@@ -813,7 +973,9 @@ export function Game() {
           </div>
         </div>
 
-        <div className={`flex items-center ${isMobile ? 'gap-1' : 'gap-2'}`}>
+        {/* On the TV these small buttons would be hard to reach and read: the menus on the game
+            screen offer the leaderboard and help, and the TV's own volume replaces mute */}
+        {!TV_MODE && <div className={`flex items-center ${isMobile ? 'gap-1' : 'gap-2'}`}>
           {user ? (
             <DropdownMenu onOpenChange={(open) => { if (open) pauseForDialog(); }}>
               <DropdownMenuTrigger asChild>
@@ -891,7 +1053,7 @@ export function Game() {
               {gameState.isPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
             </Button>
           )}
-        </div>
+        </div>}
       </div>
 
       {/* Small PWA reminder banner - shows after dismissing fullscreen prompt */}
@@ -919,15 +1081,19 @@ export function Game() {
           className="relative"
           style={{ transform: `scale(${canvasScale})`, transformOrigin: 'center center' }}
         >
-          <GameCanvas gameState={gameState} playerFlashing={playerFlashing} />
+          <GameCanvas
+            gameState={gameState}
+            playerFlashing={playerFlashing}
+            resolution={canvasScale * (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1)}
+          />
 
           {/* Stats Overlay - inside canvas */}
-          <div className="absolute top-0 left-0 right-0 flex items-center px-4 py-2 text-lg pointer-events-none" style={{ textShadow: '0 0 4px black, 0 0 8px black' }}>
+          <div className={`absolute top-0 left-0 right-0 flex items-center px-4 py-2 pointer-events-none ${TV_MODE ? 'text-3xl' : 'text-lg'}`} style={{ textShadow: '0 0 4px black, 0 0 8px black' }}>
             <div className="flex-1 flex items-center gap-2">
               <span className="text-green-400">SCORE</span>
               <span className="text-white font-bold">{gameState.score.toString().padStart(6, '0')}</span>
               {isFreePlay && hasStarted && !gameState.gameOver && (
-                <span className="text-yellow-400 animate-pulse text-sm">
+                <span className={`text-yellow-400 animate-pulse ${TV_MODE ? 'text-2xl' : 'text-sm'}`}>
                   FREE - {freePlayTimeLeft}s
                 </span>
               )}
@@ -951,9 +1117,10 @@ export function Game() {
                 </div>
                 <div className="space-y-3">
                   <Button
+                    data-primary
                     onClick={() => startGame(false)}
                     size="lg"
-                    className="bg-green-500 text-black hover:bg-green-400 font-bold text-2xl px-12 py-8 w-full"
+                    className={`bg-green-500 text-black hover:bg-green-400 font-bold px-12 py-8 w-full ${TV_MODE ? 'text-4xl h-auto' : 'text-2xl'}`}
                   >
                     <Zap className="mr-3 h-8 w-8" />
                     PAY 21 SATS TO PLAY
@@ -962,10 +1129,11 @@ export function Game() {
                     onClick={() => startGame(true)}
                     variant="outline"
                     size="sm"
-                    className="border-green-500 text-green-500 hover:bg-green-500 hover:text-black text-sm px-6 py-3 w-full"
+                    className={`border-green-500 text-green-500 hover:bg-green-500 hover:text-black w-full ${TV_MODE ? 'text-3xl px-8 py-4 h-auto' : 'text-sm px-6 py-3'}`}
                   >
                     TRY FREE (1-MIN LIMIT)
                   </Button>
+                  {tvMenuButtons}
                 </div>
               </div>
             </div>
@@ -988,45 +1156,41 @@ export function Game() {
           {/* Pause Overlay */}
           {gameState.isPaused && hasStarted && !gameState.gameOver && (
             <div
+              data-pause-menu
               className="absolute inset-0 flex items-center justify-center bg-black/80 z-20 cursor-pointer"
-              onClick={() => {
-                // Resume game on click/tap
-                if (gameState.bonusUFO && !isMuted) {
-                  audioEngine.startUfoSound();
-                }
-                if (!isMuted) {
-                  const aliveInvaders = gameState.invaders.filter((inv) => inv.isAlive).length;
-                  const speedRatio = aliveInvaders / 55;
-                  const tempo = Math.max(150, 500 * speedRatio);
-                  audioEngine.startMusic(tempo, gameState.level);
-                }
-                setGameState((state) => ({ ...state, isPaused: false }));
-              }}
+              onClick={resumeGame} // Resume game on click/tap
             >
               <div className="text-center space-y-6">
                 <div className="text-7xl text-yellow-400 font-bold animate-pulse">
                   PAUSED
                 </div>
                 <div className="text-2xl text-green-400 mb-4">
-                  {isMobile ? 'TAP TO CONTINUE' : 'PRESS ANY KEY TO CONTINUE'}
+                  {isMobile ? 'TAP TO CONTINUE' : TV_MODE ? 'PRESS OK OR BACK TO CONTINUE' : 'PRESS ESC OR SPACE TO CONTINUE'}
                 </div>
-                <Button
-                  onClick={(e) => {
-                    e.stopPropagation(); // Prevent unpause
-                    audioEngine.stopMusic();
-                    audioEngine.stopUfoSound();
-                    setHasStarted(false);
-                    setGameState(createInitialState());
-                    if (freePlayTimerRef.current) {
-                      clearInterval(freePlayTimerRef.current);
-                      freePlayTimerRef.current = null;
-                    }
-                  }}
-                  variant="outline"
-                  className="border-red-500 text-red-500 hover:bg-red-500 hover:text-black text-lg px-8 py-4"
-                >
-                  QUIT GAME
-                </Button>
+                <div className="flex flex-col gap-3 items-stretch">
+                  <Button
+                    data-primary
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      resumeGame();
+                    }}
+                    className={`bg-green-500 text-black hover:bg-green-400 font-bold px-8 py-4 h-auto ${TV_MODE ? 'text-3xl' : 'text-lg'}`}
+                  >
+                    <Play className="mr-2 h-6 w-6" />
+                    RESUME
+                  </Button>
+                  {tvMenuButtons}
+                  <Button
+                    onClick={(e) => {
+                      e.stopPropagation(); // Prevent unpause
+                      quitGame();
+                    }}
+                    variant="outline"
+                    className={`border-red-500 text-red-500 hover:bg-red-500 hover:text-black px-8 py-4 h-auto ${TV_MODE ? 'text-3xl' : 'text-lg'}`}
+                  >
+                    QUIT GAME
+                  </Button>
+                </div>
               </div>
             </div>
           )}
@@ -1043,9 +1207,10 @@ export function Game() {
                 <div className="flex flex-col gap-4">
                   <div className="flex gap-4">
                     <Button
+                      data-primary
                       onClick={() => startGame(false)}
                       size="lg"
-                      className="bg-green-500 text-black hover:bg-green-400 font-bold text-xl px-8 py-6"
+                      className={`bg-green-500 text-black hover:bg-green-400 font-bold px-8 py-6 ${TV_MODE ? 'text-3xl h-auto' : 'text-xl'}`}
                     >
                       <Zap className="mr-2 h-6 w-6" />
                       PLAY AGAIN (21 SATS)
@@ -1054,13 +1219,14 @@ export function Game() {
                       onClick={() => startGame(true)}
                       variant="outline"
                       size="lg"
-                      className="border-green-500 text-green-500 hover:bg-green-500 hover:text-black text-lg px-8 py-6"
+                      className={`border-green-500 text-green-500 hover:bg-green-500 hover:text-black px-8 py-6 ${TV_MODE ? 'text-3xl h-auto' : 'text-lg'}`}
                     >
                       TRY FREE (1-MIN)
                     </Button>
                   </div>
                   <div className="flex gap-4 justify-center">
-                    <Button
+                    {/* On the TV, saving needs an account already signed in there: no login wall, no typing */}
+                    {(!TV_MODE || user) && <Button
                       onClick={publishScore}
                       variant="outline"
                       size="lg"
@@ -1074,8 +1240,9 @@ export function Game() {
                     >
                       <Trophy className="mr-2 h-5 w-5" />
                       {hasPublishedScore ? 'SAVED ✓' : isPublishing ? 'SAVING...' : 'SAVE TO LEADERBOARD'}
-                    </Button>
-                    <Button
+                    </Button>}
+                    {/* Sharing means writing a post: not from a remote */}
+                    {!TV_MODE && <Button
                       onClick={openShareDialog}
                       variant="outline"
                       size="lg"
@@ -1083,7 +1250,18 @@ export function Game() {
                     >
                       <Share2 className="mr-2 h-5 w-5" />
                       SHARE
-                    </Button>
+                    </Button>}
+                    {TV_MODE && (
+                      <Button
+                        onClick={() => setShowLeaderboard(true)}
+                        variant="outline"
+                        size="lg"
+                        className="border-green-500 text-green-500 hover:bg-green-500 hover:text-black text-3xl h-auto py-4"
+                      >
+                        <Trophy className="mr-2 h-6 w-6" />
+                        LEADERBOARD
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1107,8 +1285,13 @@ export function Game() {
 
       {/* Footer - hidden on mobile to maximize play area */}
       {!isMobile && (
-        <div className="relative z-10 bg-black border-t-2 border-green-500 text-center text-green-600 px-6 py-2 text-lg">
-          {hasStarted ? (
+        <div
+          className={`relative z-10 bg-black border-t-2 border-green-500 text-center text-green-600 px-6 py-2 ${TV_MODE ? 'text-xl' : 'text-lg'}`}
+          style={TV_MODE ? { zoom: tvZoom() } : undefined}
+        >
+          {TV_MODE ? (
+            <span>{hasStarted ? '◀ ▶ MOVE • YOUR CANNON FIRES BY ITSELF • BACK: PAUSE' : '▲ ▼ ◀ ▶ CHOOSE • OK: SELECT'}</span>
+          ) : hasStarted ? (
             <span>← → or A/D: MOVE | SPACE or ENTER: SHOOT | ESC: PAUSE</span>
           ) : (
             <span>VIBED BY NINIMONK05 • POWERED BY LIGHTNING ⚡</span>
@@ -1205,15 +1388,15 @@ export function Game() {
             </div>
             <div className={`flex items-start ${isMobile ? 'gap-2' : 'gap-3'}`}>
               <span className="text-yellow-400">🔑</span>
-              <span>USE ← → OR A/D TO MOVE</span>
+              <span>{TV_MODE ? 'USE ◀ ▶ ON THE REMOTE TO MOVE' : 'USE ← → OR A/D TO MOVE'}</span>
             </div>
             <div className={`flex items-start ${isMobile ? 'gap-2' : 'gap-3'}`}>
               <span className="text-yellow-400">🚀</span>
-              <span>PRESS SPACE OR ENTER TO SHOOT</span>
+              <span>{TV_MODE ? 'YOUR CANNON FIRES BY ITSELF' : 'PRESS SPACE OR ENTER TO SHOOT'}</span>
             </div>
             <div className={`flex items-start ${isMobile ? 'gap-2' : 'gap-3'}`}>
               <span className="text-yellow-400">⏸️</span>
-              <span>PRESS ESC TO PAUSE / QUIT</span>
+              <span>{TV_MODE ? 'PRESS BACK TO PAUSE / QUIT' : 'PRESS ESC TO PAUSE / QUIT'}</span>
             </div>
           </div>
         </DialogContent>
@@ -1232,7 +1415,17 @@ export function Game() {
           }
         }
       }}>
-        <DialogContent className={`bg-gray-900 border-green-500 text-green-500 border-4 ${isMobile ? 'max-w-[85vw] max-h-[80vh] overflow-y-auto p-3 mx-auto' : 'max-w-md'}`}>
+        <DialogContent
+          className={`bg-gray-900 border-green-500 text-green-500 border-4 ${isMobile ? 'max-w-[85vw] max-h-[80vh] overflow-y-auto p-3 mx-auto' : 'max-w-md'}`}
+          // Focus starts on GET LIGHTNING INVOICE, not PAY WITH WALLET: an OK pressed once too often
+          // (from PAY 21 SATS or PLAY AGAIN) must not spend sats. (Not autoFocus: that would skip
+          // this event, and with it the dialog noting which button to give focus back to on close.)
+          onOpenAutoFocus={(e) => {
+            if (!invoiceButtonRef.current) return;
+            e.preventDefault();
+            invoiceButtonRef.current.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle className={isMobile ? 'text-xl' : 'text-3xl'} style={{ color: '#f7931a' }}>INSERT BITCOIN</DialogTitle>
             <DialogDescription className={`text-green-300 ${isMobile ? 'text-sm' : 'text-lg'}`}>
@@ -1251,6 +1444,7 @@ export function Game() {
                 </div>
 
                 <Button
+                  autoFocus // payment arrived: OK now starts the game
                   onClick={() => {
                     setShowPayment(false);
                     startGame();
@@ -1258,7 +1452,7 @@ export function Game() {
                   className={`w-full bg-green-500 text-black hover:bg-green-400 font-bold ${isMobile ? 'text-lg py-4' : 'text-2xl py-8'}`}
                 >
                   <Play className={isMobile ? 'mr-2 h-5 w-5' : 'mr-2 h-8 w-8'} />
-                  PLAY NOW {!isMobile && '(SPACE / ENTER)'}
+                  PLAY NOW {!isMobile && (TV_MODE ? '(OK)' : '(SPACE / ENTER)')}
                 </Button>
               </>
             ) : !lightningInvoice ? (
@@ -1299,6 +1493,7 @@ export function Game() {
                   </div>
 
                   <Button
+                    ref={invoiceButtonRef}
                     onClick={handleGenerateInvoice}
                     disabled={isPaymentProcessing}
                     variant="outline"

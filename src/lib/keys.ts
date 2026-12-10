@@ -10,6 +10,19 @@ const TYPING = 'input, textarea, select, [contenteditable="true"]';
  */
 const OVERLAYS = ['dialog', 'alertdialog', 'menu', 'listbox'].map((role) => `[role="${role}"][data-state="open"]`).join(', ');
 
+/**
+ * Key presses that began while a dialog or menu was open. Back (Escape) closes the dialog before
+ * the game's own listener runs, so by then the dialog is gone: without this, the Escape that
+ * closed the leaderboard over the pause screen would also resume the game. A capture listener on
+ * the window runs before everything else, so it sees the dialog still open.
+ */
+const startedInOverlay = new WeakSet<Event>();
+if (typeof window !== 'undefined') {
+  window.addEventListener('keydown', (e) => {
+    if (document.querySelector(OVERLAYS)) startedInOverlay.add(e);
+  }, { capture: true });
+}
+
 const targetOf = (e: KeyboardEvent) => (e.target instanceof Element ? e.target : null);
 
 /**
@@ -30,5 +43,15 @@ export function isFireKey(e: KeyboardEvent): boolean {
  */
 export function keyBelongsElsewhere(e: KeyboardEvent, root: ParentNode = document): boolean {
   if (targetOf(e)?.closest(TYPING)) return true;
-  return root.querySelector(OVERLAYS) !== null;
+  return startedInOverlay.has(e) || root.querySelector(OVERLAYS) !== null;
+}
+
+/** The key was pressed on a button, link, menu item or field, which handles Enter and Space itself. */
+export function isOnControl(e: KeyboardEvent): boolean {
+  return targetOf(e)?.closest(CONTROLS) != null;
+}
+
+/** The player is typing in a field: arrows move the text cursor there, not the focus. */
+export function isTyping(e: KeyboardEvent): boolean {
+  return targetOf(e)?.closest(TYPING) != null;
 }
