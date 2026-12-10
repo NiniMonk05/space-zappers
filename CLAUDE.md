@@ -147,18 +147,23 @@ if (!user) return <LoginArea />;
 
 **IMPORTANT**: Do NOT deploy to production unless the user explicitly asks. The user often tests changes on localhost:8088 first before deploying.
 
-The container is defined in the apps-stack docker-compose, not in this repository.
+The container is defined in the apps-stack docker-compose of the BenGWeeks/black-panther repo, not in this repository. It runs on the server `black-panther`, where the live checkout is `/opt/black-panther`. That checkout is owned by the `services` user, and Docker needs root (log in as `benadmin` and use sudo).
 
-**Prerequisites**: `GAME_NSEC` (score signing), `LNBITS_URL` and `LNBITS_INVOICE_KEY` (payments) must be passed to the `space-zappers` service from `/mnt/raid1/GitHub/black-panther/apps-stack/.env`. Missing values disable the matching endpoint (503) rather than stopping the service.
+**The build is pinned to a commit.** `apps-stack/docker-compose.yml` builds from `https://github.com/NiniMonk05/space-zappers.git#<commit>`, so a deploy means:
+1. Merge here. The commit to deploy is `main`'s merge commit.
+2. Open a PR on BenGWeeks/black-panther that moves the pin to that commit (one line, like black-panther#97 and #108), and merge it.
+3. On black-panther, bring `/opt/black-panther` up to date (`sudo -u services git pull`). The checkout may hold local commits, so rebase rather than reset.
+4. Rebuild and restart, as below.
+
+**Prerequisites**: `GAME_NSEC` (score signing), `LNBITS_URL` and `LNBITS_INVOICE_KEY` (payments) must be passed to the `space-zappers` service from `/opt/black-panther/apps-stack/.env`. Missing values disable the matching endpoint (503) rather than stopping the service.
 
 ```bash
-# Build the new image (use --no-cache if Docker uses stale cached layers)
-cd /mnt/raid1/GitHub/black-panther/apps-stack
-docker compose build space-zappers
+# Build the new image (--no-cache so the nginx package is reinstalled, not reused from an old layer)
+cd /opt/black-panther/apps-stack
+docker compose build --no-cache space-zappers
 
-# Stop and remove old container, then start new one
-docker stop space-zappers && docker rm space-zappers
-docker compose up -d space-zappers
+# Recreate only this container
+docker compose up -d --no-deps --force-recreate space-zappers
 
 # Verify score service started (should show "Score service listening on 127.0.0.1:3002" and "Invoices: enabled (21-21 sats)")
 docker logs space-zappers --tail 5
