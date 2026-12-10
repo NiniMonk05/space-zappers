@@ -18,19 +18,16 @@ git status
 ```
 If there are changes, commit them with a descriptive message and push to GitHub.
 
-## 3. Build Docker Image
-Build the new Docker image. Use `--no-cache` if you suspect Docker is using stale cached layers:
-```bash
-cd /mnt/raid1/GitHub/black-panther/apps-stack
-docker compose build space-zappers
-```
+## 3. Move the Pin
+The server builds Space Zappers from a pinned commit (`space-zappers.git#<commit>` in `apps-stack/docker-compose.yml` of BenGWeeks/black-panther). Open a one-line PR there that moves the pin to the `main` commit being deployed (like black-panther#108), and merge it.
 
-## 4. Deploy Container
-Stop the old container, remove it, and start the new one:
+## 4. Build and Deploy (on the server black-panther)
+The live checkout is `/opt/black-panther`, owned by `services`. Docker needs root: log in as `benadmin` and use sudo. Bring the checkout up to date first. It may hold local commits, so rebase and never reset:
 ```bash
-docker stop space-zappers && docker rm space-zappers
-cd /mnt/raid1/GitHub/black-panther/apps-stack
-docker compose up -d space-zappers
+cd /opt/black-panther && sudo -u services git pull --rebase
+cd /opt/black-panther/apps-stack
+sudo docker compose build --no-cache space-zappers
+sudo docker compose up -d --no-deps --force-recreate space-zappers
 ```
 
 ## 5. Verify Score Service
